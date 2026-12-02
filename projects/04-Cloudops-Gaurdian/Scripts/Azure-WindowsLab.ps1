@@ -107,7 +107,9 @@ function Assert-ManagedIp([string]$vmName, [string]$pipName) {
     return @{ Vm=$vm; Nic=$nic; Pip=$pip }
 }
 
-function Remove-ManagedIp([string]$vmName, [string]$pipName) {
+function Remove-ManagedIp {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param([string]$vmName, [string]$pipName)
     $state = Assert-ManagedIp $vmName $pipName
     $nic = $state.Nic
     if ($nic.IpConfigurations[0].PublicIpAddress) {
