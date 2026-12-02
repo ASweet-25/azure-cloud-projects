@@ -127,7 +127,10 @@ function Remove-ManagedIp([string]$vmName, [string]$pipName) {
     }
 }
 
-function Restore-ManagedIp([string]$vmName, [string]$pipName) {
+function Restore-ManagedIp {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param([string]$vmName, [string]$pipName)
+
     $state = Assert-ManagedIp $vmName $pipName
     $nic = $state.Nic
     $pip = $state.Pip
