@@ -1,73 +1,108 @@
 # Project 03 — Hybrid Azure Active Directory Lab
 
-**Status:** In progress | **Started:** November 2026  
-**Focus:** Azure infrastructure, Windows Server administration, network security, and hybrid connectivity
+**Status:** In progress | **Started:** November 2026 | **Updated:** December 3, 2026  
+**Focus:** Azure infrastructure, Windows Server administration, Active Directory, networking, and secure remote access
 
 ## Project overview
 
-I'm a Windows systems administrator working to strengthen my Azure administration skills while continuing to improve my traditional on-premises skills.
+I'm a Windows systems administrator building my Azure administration skills by creating and troubleshooting a small Windows domain environment hosted in Microsoft Azure.
 
-For this project, I'm building a small hybrid business network: a Windows Server domain controller hosted in Microsoft Azure, plus a Windows workstation VM running locally on my Mac. My goal is to learn how to deploy, secure, troubleshoot, and manage a Windows environment that spans the cloud and a remote user device.
+The lab now uses **two Azure virtual machines**: DC01 (Windows Server 2025 domain controller) and PC02 (Windows 11 Pro client). I connect remotely from my Mac using **Windows App** for Remote Desktop. PC01, the previous Windows 11 UTM VM on my Mac, is **no longer part of the active lab**.
 
-I'm deliberately doing the work step by step rather than deploying a finished template. That gives me practice troubleshooting the same kinds of networking and authentication issues I could encounter as an administrator.
+I'm documenting the changes as I work so this project reflects a real learning process, including networking, DNS, domain joining, access troubleshooting, and keeping Azure costs manageable.
 
 ## Business problem I'm practicing
 
-A company needs to centrally manage user identities and Windows computers even when employees work remotely.
+A small business needs a central directory for its Windows users and computers, with secure administrator access to cloud-hosted machines. This lab models those basic needs without pretending to be a production deployment.
 
-I am recreating a simplified version of that environment with:
+### Current environment
 
-- **DC01 in Azure:** Windows Server 2025, Active Directory Domain Services and DNS
-- **PC01 on my Mac:** Windows 11 Pro VM in UTM, representing a remote employee workstation
-- **Tailscale:** Encrypted connectivity between the workstation and Azure
-- **Azure VNet and NSGs:** Private addressing and network security controls
-- **Azure PowerShell and Portal:** Infrastructure deployment, administration, and verification
+| Component | Current role |
+|---|---|
+| **DC01** | Azure Windows Server 2025 VM; Active Directory Domain Services and DNS for `corp.lab.test`; private IP `10.10.1.10` |
+| **PC02** | Azure Windows 11 Pro VM; joined to the domain; client for AD, DNS, and Group Policy exercises |
+| **Mac / Windows App** | Local administrator workstation; Windows App is the Remote Desktop client used to connect to DC01 and PC02 |
+| **PC01 (retired from lab)** | Former Windows 11 UTM VM on the Mac; **not used** in the current environment |
+| **Azure VNet** | `10.10.0.0/16`, with separated server and user subnets |
+| **Tailscale** | Previously set up for private connectivity; VPN/tunnel configuration is a separate consideration from the Windows App client |
 
-## Architecture
+### Network layout
 
-![Current Architecture — Hybrid Azure Active Directory Lab](images/current-architecture-hybrid-azure-ad-lab.png)
+- **VNet:** `10.10.0.0/16`
+- **Servers subnet:** `10.10.1.0/24` (DC01: `10.10.1.10`)
+- **Users subnet:** `10.10.3.0/24` (PC02)
+- **AzureBastionSubnet:** `10.10.2.0/26` was used during Bastion experiments; its removal is part of the cost-saving plan.
+- **DNS for the Azure Windows clients:** DC01 at `10.10.1.10`
+- **NSGs:** Network security groups have been created; attachment and effective-rule verification remain part of the lab work.
 
-**Current setup:** PC01 is a Windows 11 Pro VM running locally on my Mac through UTM. It connects to DC01 in Azure over Tailscale. DC01 runs Windows Server 2025, Active Directory Domain Services, and DNS for `corp.lab.test`. The Azure user subnet is configured for future use; PC01 is not deployed inside it. The domain join is still in progress.
+### Current architecture (simplified)
 
-## What I've completed
+```text
+                  Administrator's Mac
+                  Windows App (RDP client)
+                           |
+             Remote-access network path*
+                           |
+                 Microsoft Azure
+                VNet 10.10.0.0/16
+                  /             \
+                 /               \
+   Servers subnet                 Users subnet
+   10.10.1.0/24                  10.10.3.0/24
+         |                              |
+   DC01 — 10.10.1.10                 PC02
+   Windows Server 2025               Windows 11 Pro
+   AD DS + DNS                       Domain-joined
+         |______________________________|
+           AD / DNS / domain services
 
-1. Deployed a Windows Server 2025 Azure VM named **DC01** and configured its private address as **10.10.1.10**.
-2. Built **VNet-WindowsLab** with separate server and user subnets.
-3. Configured **NSG-WindowsLab** for DC01 and **NSG-Users** at the user subnet level.
-4. Added an inbound rule to deny unsolicited internet connections while allowing required outbound connectivity.
-5. Troubleshot failed downloads: DNS resolved correctly, but HTTPS on TCP 443 failed. I traced this to a private subnet without an outbound internet path and configured a Standard Public IP on DC01's NIC.
-6. Installed and connected **Tailscale** for remote administration; configured unattended operation to support server restarts.
-7. Installed and promoted DC01 to an Active Directory domain controller for **corp.lab.test**, with DNS.
-8. Set the Azure VNet's custom DNS server to **10.10.1.10**.
-9. Created a local Windows 11 Pro ARM VM in **UTM**, fixed its virtual network adapter issue, and verified outbound HTTPS.
-10. Installed Tailscale on the local workstation VM and verified peer connectivity to DC01.
+*Windows App is the client for remote desktop connections,
+ not the network tunnel or a hosted remote-access service.
+ The underlying RDP network path depends on the current
+ VPN/private-access or public-IP configuration.
+```
+
+> The previous README diagram and description showed PC01 as the active client. This text diagram supersedes that earlier topology until an updated architecture image is added.
+
+## Work completed
+
+1. Deployed **DC01** as a Windows Server 2025 Azure VM with private IP `10.10.1.10`.
+2. Configured the Azure virtual network and dedicated server and user subnets.
+3. Installed Active Directory Domain Services and DNS; promoted DC01 for `corp.lab.test`.
+4. Set Azure VNet DNS to DC01's private IP and tested AD DNS records.
+5. Deployed **PC02** as a Windows 11 Pro VM in Azure and joined it to the domain.
+6. Used **Windows App on macOS** for Remote Desktop connections to DC01 and PC02.
+7. Experimented with Azure Bastion, public IP connectivity, and Tailscale while learning the tradeoffs between accessibility, network security, and cost.
+8. Practiced **Azure Network Watcher** connectivity diagnostics between PC02 and DC01, including NSG diagnostics and next-hop tests.
+9. Reviewed VM cost controls, shutdown/deallocation, and removing unnecessary Azure resources.
+10. Retired **PC01 (UTM)** from the active project architecture.
 
 ## Problems I worked through
 
-| Problem | How I diagnosed it | What I learned |
-|---|---|---|
-| Tailscale download failed | Tested DNS and TCP 443 separately; checked subnet outbound access | DNS resolution does not guarantee connectivity; NSG allow rules don't create an outbound path |
-| Windows VM had no network connection | Checked UTM adapter type and guest drivers; installed Windows/SPICE guest tools | A virtual NIC requires a compatible guest driver |
-| Azure PowerShell command failed with a null NSG variable | Retrieved the resource with `Get-AzNetworkSecurityGroup` before updating it | Verify resource objects and command inputs before changing Azure |
-| NIC interface indexes changed | Queried `Get-NetIPInterface` and used interface aliases | Don't hard-code changing interface indexes |
-| Needed remote access without internet-facing RDP | Used Tailscale while blocking unsolicited inbound internet access | Secure access and outbound connectivity are separate parts of the design |
+| Problem | Approach / lesson |
+|---|---|
+| Remote desktop access to Azure VMs | Compared Bastion, public IP, and Tailscale options; used Windows App as the Mac RDP client. The client and secure network path are different components. |
+| Domain join and DNS | Pointed Windows client DNS to DC01 and validated domain-controller records and connectivity. |
+| Network connectivity across subnets | Used Azure Network Watcher for connectivity, NSG, next-hop, and port checks; investigated timeouts rather than assuming an allowed NSG rule guarantees application connectivity. |
+| Azure VM operating costs | Reviewed auto-shutdown, deallocation, Bastion cost, and unnecessary resources before leaving the lab running. |
+| Previous UTM VM networking | Worked through guest network-driver problems during the earlier PC01 phase; PC01 is no longer in use. |
 
 ## What I'm working on next
 
-- [ ] Verify Tailscale's advertised route from PC01 to DC01's Azure private IP
-- [ ] Confirm AD DNS queries and required domain-controller ports work across the VPN
-- [ ] Join PC01 to `corp.lab.test`
-- [ ] Create test organizational units, users, and groups
-- [ ] Apply and verify a Group Policy on PC01
-- [ ] Test remote administration, server restart recovery, and cost controls
-- [ ] Capture screenshots and add a final architecture diagram after validating the end-to-end setup
+- [ ] Confirm current RDP access path and effective NSG assignments for DC01 and PC02.
+- [ ] Continue testing DNS, Kerberos, and AD connectivity between PC02 and DC01.
+- [ ] Create and manage organizational units, users, and groups.
+- [ ] Apply and verify Group Policy using PC02.
+- [ ] Practice domain-controller troubleshooting, recovery, and eventually multi-DC replication.
+- [ ] Verify shutdown/deallocation and remove unneeded Azure resources to control cost.
+- [ ] Add screenshots and an updated architecture graphic reflecting DC01 + PC02 (not PC01).
 
 ## Skills demonstrated so far
 
-**Azure:** Virtual Machines, virtual networks, subnets, NSGs, public IPs, Azure Portal, Azure PowerShell, and cost awareness.
+**Azure:** Virtual Machines, virtual networks, subnets, Network Watcher, NSG diagnostics, Azure Portal, PowerShell, Bastion evaluation, and cost optimization.
 
-**Windows / hybrid:** Windows Server 2025, Active Directory Domain Services, DNS, PowerShell, Windows 11 ARM virtualization, Tailscale networking, and troubleshooting.
+**Windows administration:** Windows Server 2025, AD DS, DNS, domain join, Windows 11 Pro, Remote Desktop via Windows App, PowerShell, and structured troubleshooting.
 
 ---
 
-*This is an active learning project. I update the documentation as I complete and verify each stage.*
+*This is a hands-on learning project. Configuration details and future tasks are updated as they are verified.*
