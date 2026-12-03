@@ -1,6 +1,6 @@
 # CloudOps Guardian
 
-**Status:** In progress — Week 1, Day 2 (updated December 3, 2026). Day 1 complete; network validation ongoing.
+**Status:** In progress — Week 1, Day 3 (December 3, 2026). Days 1 and 2 complete.
 
 ## Business problem
 
@@ -39,45 +39,24 @@ Tailscale provides remote access when the VMs have working internet connectivity
 - Reviewed VM sizing; final audit showed both VMs using Standard_D2als_v7. Performance and savings have not been measured.
 - Built and successfully ran a read-only cost and configuration audit script.
 
-## Week 1 — Day 2: Networking and security validation
+## Week 1 — Day 2: Networking (completed December 3, 2026)
 
-**Last reviewed:** December 3, 2026. Day 2 is in progress; the latest recorded practical session was December 1.
+- Reviewed the VNet and its subnets.
+- Confirmed NSG-Users is associated with the Users subnet and NSG-WindowsLab is associated with DC01's network interface.
+- Practiced reviewing effective security rules using Az PowerShell.
+- Used Network Watcher to check routing and NSG decisions. Connectivity was reported as reachable, but port accessibility checks timed out.
+- Successfully tested TCP port 53 and resolved DC01 from PC02. The TCP test used Tailscale, so direct Azure network connectivity still needs verification.
 
-- Verified the Azure subscription context and reviewed the existing VNet (10.10.0.0/16), Servers subnet (10.10.1.0/24) and Users subnet (10.10.3.0/24).
-- Reviewed the two existing network security groups (NSGs) and the purpose of subnet-level segmentation.
-- Used Azure Network Watcher to diagnose connectivity from PC02 to DC01 (10.10.1.10), focusing on DNS connectivity over TCP port 53.
+**What I learned:** NSGs can apply at the subnet or network interface level. An explicit HTTPS allow rule does not automatically block other outbound traffic when default allow rules remain in place.
 
-| Diagnostic | Recorded result |
-|---|---|
-| Connectivity | Reachable |
-| Outbound NSG diagnostic | Allowed |
-| Inbound NSG diagnostic | Allowed |
-| Next hop | Successful |
-| Source and destination port accessibility | Timeout; further validation needed |
+## Week 1 — Day 3: Network security (in progress)
 
-```mermaid
-flowchart TD
-    subgraph VNet["Azure VNet — 10.10.0.0/16"]
-        subgraph Users["Users — 10.10.3.0/24"]
-            PC02["PC02"]
-        end
-        subgraph Servers["Servers — 10.10.1.0/24"]
-            DC01["DC01 — AD DS / DNS — 10.10.1.10"]
-        end
-        PC02 -->|"DNS diagnostic: TCP 53"| DC01
-    end
-    NW["Network Watcher"] -.-> PC02
-```
+Next steps:
 
-The diagnostic results indicate that the tested network path and NSG evaluation allowed connectivity, but they do not establish that all required AD/DNS ports are accessible or that custom NSGs are correctly associated.
-
-### Next practical stage — Day 3
-
-- [ ] Confirm NSG associations and effective security rules.
-- [ ] Validate DNS resolution and TCP/UDP DNS connectivity; investigate the reported port timeouts.
-- [ ] Restrict unnecessary traffic while preserving required Active Directory and management connectivity.
-- [ ] Test and troubleshoot a controlled blocked connection, with a rollback plan.
-- [ ] Complete tagging and governance checks and document evidence.
+- Review custom NSG rules and their priorities, addresses and ports.
+- Investigate the Tailscale route and validate direct Azure connectivity.
+- Practice safely blocking and restoring a test connection without disrupting AD or remote access.
+- Finish pending tagging and governance checks.
 
 ## Troubleshooting lesson
 
@@ -117,7 +96,7 @@ The audit scripts are read-only. Deallocate lab VMs when not needed; disks, publ
 
 ## Roadmap
 
-- Week 1: Infrastructure, cost, governance and network security (Day 1 complete; Day 2 network validation in progress; Day 3 security enforcement and pending governance checks).
+- Week 1: Infrastructure, cost, governance and network security (Days 1 and 2 complete; Day 3 in progress).
 - Week 2: Monitoring and observability.
 - Week 3: Automation and infrastructure as code.
 - Week 4: Reliability, recovery and final portfolio documentation.
