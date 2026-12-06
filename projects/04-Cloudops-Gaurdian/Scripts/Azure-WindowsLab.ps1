@@ -2,33 +2,34 @@
 .SYNOPSIS
   Start, stop, or inspect the Azure Windows Active Directory lab.
 .DESCRIPTION
-  Targets dc01, pc02, and optionally their dedicated public IP resources in RG-WINDOWS-LAB.
-  - Stop: deallocates pc02 first, then dc01.
-  - Start: restores selected public IPs if requested, starts dc01, checks AD/DNS, then starts pc02.
+  Targets dc01, dc02, pc02, and optionally their dedicated public IP resources in RG-WINDOWS-LAB.
+  - Stop: deallocates pc02 first, then dc02, then dc01.
+  - Start: restores selected public IPs if requested, starts dc01 and dc02 in order, checks AD/DNS on each, then starts pc02.
   - Status: shows VM power states, public IPs, retained disks, Boot Diagnostics, and lab storage accounts.
 
   Your disks, domain data, private IPs, NSGs, VNet, NICs and Tailscale installation are retained.
   Public IP deletion is OPTIONAL, not the default. The recreated public IPv4 may be different.
-  pc02 public IP is created only when explicitly requested via -ManagePc02PublicIp.
+  Each public IP is managed only when its corresponding switch is supplied.
 
 .EXAMPLE
-  ./Azure-WindowsLab-v4.ps1 -Action Status
+  ./Azure-WindowsLab-v5.ps1 -Action Status
 .EXAMPLE
-  ./Azure-WindowsLab-v4.ps1 -Action Stop -WhatIf
+  ./Azure-WindowsLab-v5.ps1 -Action Stop -WhatIf
 .EXAMPLE
-  ./Azure-WindowsLab-v4.ps1 -Action Stop
+  ./Azure-WindowsLab-v5.ps1 -Action Stop
 .EXAMPLE
-  ./Azure-WindowsLab-v4.ps1 -Action Stop -ManageDc01PublicIp -ManagePc02PublicIp -WhatIf
+  ./Azure-WindowsLab-v5.ps1 -Action Stop -ManageDc01PublicIp -ManageDc02PublicIp -ManagePc02PublicIp -WhatIf
 .EXAMPLE
-  ./Azure-WindowsLab-v4.ps1 -Action Stop -ManageDc01PublicIp -ManagePc02PublicIp
+  ./Azure-WindowsLab-v5.ps1 -Action Stop -ManageDc01PublicIp -ManageDc02PublicIp -ManagePc02PublicIp
 .EXAMPLE
-  ./Azure-WindowsLab-v4.ps1 -Action Start -ManageDc01PublicIp -ManagePc02PublicIp
+  ./Azure-WindowsLab-v5.ps1 -Action Start -ManageDc01PublicIp -ManageDc02PublicIp -ManagePc02PublicIp
 .NOTES
   PowerShell 7, Az.Accounts, Az.Compute, Az.Network, Az.Storage. Run on Mac in VS Code.
   Boot Diagnostics and storage checks are read-only; no automatic remediation or deletion.
   Connect-AzAccount and select the correct subscription first.
   Does not remove all Azure costs: disks, snapshots/backups, monitoring and other resources may bill.
-  Only manage the IP after checking dc01 needs it for outbound Tailscale connectivity.
+  Keep public inbound access blocked. Restore required outbound access before startup.
+  Service readiness is not a full replication, DNS or Tailscale health test.
 #>
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
 param(
@@ -38,16 +39,22 @@ param(
 
     [switch]$ManageDc01PublicIp,
 
+    [switch]$ManageDc02PublicIp,
+
     [switch]$ManagePc02PublicIp
 )
 
 $ErrorActionPreference = 'Stop'
 $rg = 'RG-WINDOWS-LAB'
 $dcName = 'dc01'
+$dc02Name = 'dc02'
 $pcName = 'pc02'
+$startOrder = @($dcName, $dc02Name, $pcName)
+$stopOrder = @($pcName, $dc02Name, $dcName)
 # IP names must be dedicated to the specified VM, not shared with Bastion/NAT.
 $managedIPs = @(
     [pscustomobject]@{ Vm = $dcName; Name = 'PIP-DC01'; Enabled = [bool]$ManageDc01PublicIp }
+    [pscustomobject]@{ Vm = $dc02Name; Name = 'PIP-DC02'; Enabled = [bool]$ManageDc02PublicIp }
     [pscustomobject]@{ Vm = $pcName; Name = 'PIP-PC02'; Enabled = [bool]$ManagePc02PublicIp }
 )
 
@@ -55,12 +62,13 @@ $managedIPs = @(
 $ctx = Get-AzContext
 if (-not $ctx) { throw 'Not signed into Azure. Run Connect-AzAccount first.' }
 Write-Host "Subscription : $($ctx.Subscription.Name) ($($ctx.Subscription.Id))" -ForegroundColor Cyan
-Write-Host "Resource group: $rg | Action: $Action | Manage DC public IP: $ManageDc01PublicIp | Manage PC public IP: $ManagePc02PublicIp" -ForegroundColor Cyan
+Write-Host "Resource group: $rg | Action: $Action | Manage DC01 public IP: $ManageDc01PublicIp | Manage DC02 public IP: $ManageDc02PublicIp | Manage PC public IP: $ManagePc02PublicIp" -ForegroundColor Cyan
 
 $null = Get-AzResourceGroup -Name $rg
 $dc = Get-AzVM -ResourceGroupName $rg -Name $dcName
+$dc02 = Get-AzVM -ResourceGroupName $rg -Name $dc02Name
 $pc = Get-AzVM -ResourceGroupName $rg -Name $pcName
-if ($dc.Location -ne $pc.Location) { throw 'VMs are in different regions; review the script.' }
+if ($dc.Location -ne $pc.Location -or $dc.Location -ne $dc02.Location) { throw 'VMs are in different regions; review the script.' }
 
 function Get-LabPowerState([string]$name) {
     # Some Az.Compute versions do not populate the top-level PowerState field.
@@ -159,8 +167,14 @@ function Restore-ManagedIp {
 
 function Show-LabStatus {
     Write-Host "`n=== VMs ===" -ForegroundColor Cyan
-    $states = foreach ($name in @($dcName, $pcName)) {
-        [pscustomobject]@{ VM = $name; PowerState = (Get-LabPowerState $name) }
+    $states = foreach ($name in $startOrder) {
+        $nic = Get-LabNic $name
+        [pscustomobject]@{
+            VM = $name
+            PowerState = (Get-LabPowerState $name)
+            PrivateIP = $nic.IpConfigurations[0].PrivateIpAddress
+            NicDNS = ($nic.DnsSettings.DnsServers -join ', ')
+        }
     }
     $states | Format-Table -AutoSize | Out-Host
 
@@ -177,9 +191,9 @@ function Show-LabStatus {
     Get-AzDisk -ResourceGroupName $rg |
         Select-Object Name, DiskSizeGB, Sku, DiskState |
         Format-Table -AutoSize | Out-Host
-    # Detect diagnostic configuration drift without changing either VM.
+    # Detect diagnostic configuration drift without changing any VM.
     Write-Host "`n=== Boot Diagnostics ===" -ForegroundColor Cyan
-    $diagnostics = foreach ($name in @($dcName, $pcName)) {
+    $diagnostics = foreach ($name in $startOrder) {
         $vm = Get-AzVM -ResourceGroupName $rg -Name $name
         $diag = $vm.DiagnosticsProfile.BootDiagnostics
         $mode = if (-not $diag.Enabled) { 'Disabled' }
@@ -216,15 +230,15 @@ if ($WhatIfPreference -and $Action -ne 'Status') {
         $null = Assert-ManagedIp $item.Vm $item.Name
     }
     if ($Action -eq 'Stop') {
-        Write-Host 'Would deallocate pc02, then dc01.'
+        Write-Host 'Would deallocate pc02, then dc02, then dc01.'
         foreach ($item in $managedIPs | Where-Object Enabled) {
-            Write-Host "Would detach and delete $($item.Name) after both VMs deallocated."
+            Write-Host "Would detach and delete $($item.Name) after all three VMs deallocated."
         }
     } else {
         foreach ($item in $managedIPs | Where-Object Enabled) {
             Write-Host "Would recreate/reattach $($item.Name) to $($item.Vm)."
         }
-        Write-Host 'Would start dc01, check AD services, then start pc02.'
+        Write-Host 'Would start dc01, verify services, start dc02, verify services, then start pc02.'
     }
     Show-LabStatus
     return
@@ -237,7 +251,7 @@ switch ($Action) {
         foreach ($item in $managedIPs | Where-Object Enabled) {
             $null = Assert-ManagedIp $item.Vm $item.Name
         }
-        foreach ($name in @($pcName, $dcName)) {
+        foreach ($name in $stopOrder) {
             $state = Get-LabPowerState $name
             if ($state -eq 'VM deallocated') {
                 Write-Host "$name already deallocated."
@@ -248,12 +262,13 @@ switch ($Action) {
                 $state = Get-LabPowerState $name
                 if ($state -ne 'VM deallocated') { throw "$name not deallocated. Current state: $state" }
                 Write-Host "$name deallocated." -ForegroundColor Green
-            }
+            } else { throw "Shutdown declined for $name. Lab shutdown halted." }
         }
         if (@($managedIPs | Where-Object Enabled).Count -gt 0) {
-            if ((Get-LabPowerState $dcName) -ne 'VM deallocated' -or
-                (Get-LabPowerState $pcName) -ne 'VM deallocated') {
-                throw 'Both VMs must be deallocated before public IP removal.'
+            foreach ($name in $stopOrder) {
+                if ((Get-LabPowerState $name) -ne 'VM deallocated') {
+                    throw 'All three VMs must be deallocated before public IP removal.'
+                }
             }
             foreach ($item in $managedIPs | Where-Object Enabled) {
                 Remove-ManagedIp $item.Vm $item.Name
@@ -262,7 +277,7 @@ switch ($Action) {
         Show-LabStatus
     }
     'Start' {
-        # Restore egress attachments BEFORE starting either VM.
+        # Restore egress attachments BEFORE starting any VM.
         foreach ($item in $managedIPs | Where-Object Enabled) {
             $null = Assert-ManagedIp $item.Vm $item.Name
         }
@@ -270,21 +285,24 @@ switch ($Action) {
             Restore-ManagedIp $item.Vm $item.Name
         }
 
-        if ((Get-LabPowerState $dcName) -ne 'VM running') {
-            if ($PSCmdlet.ShouldProcess($dcName, 'Start domain controller')) {
-                Start-AzVM -ResourceGroupName $rg -Name $dcName | Out-Null
-                Write-Host 'Started dc01.' -ForegroundColor Green
-            }
-        } else { Write-Host 'dc01 already running.' }
+        # Start DC01 first because the current lab DNS configuration depends on it.
+        # Start DC02 only after DC01 is ready; start the workstation last.
+        foreach ($name in @($dcName, $dc02Name)) {
+            if ((Get-LabPowerState $name) -ne 'VM running') {
+                if ($PSCmdlet.ShouldProcess($name, 'Start domain controller')) {
+                    Start-AzVM -ResourceGroupName $rg -Name $name | Out-Null
+                    Write-Host "Started $name." -ForegroundColor Green
+                } else { throw "Startup declined for $name. Lab startup halted." }
+            } else { Write-Host "$name already running." }
 
-        # A running VM is not necessarily a usable AD domain controller.
-        # Use Azure Run Command from the Mac, so this check does not rely on RDP/Tailscale.
-        Write-Host 'Checking dc01 AD DS, Netlogon and DNS services...' -ForegroundColor Cyan
-        $ready = $false
-        for ($attempt = 1; $attempt -le 6; $attempt++) {
-            try {
-                $result = Invoke-AzVMRunCommand -ResourceGroupName $rg -VMName $dcName `
-                    -CommandId 'RunPowerShellScript' -ScriptString @'
+            # A running VM is not necessarily a usable AD domain controller.
+            # Use Azure Run Command from the Mac, so this check does not rely on RDP/Tailscale.
+            Write-Host "Checking $name AD DS, Netlogon and DNS services..." -ForegroundColor Cyan
+            $ready = $false
+            for ($attempt = 1; $attempt -le 6; $attempt++) {
+                try {
+                    $result = Invoke-AzVMRunCommand -ResourceGroupName $rg -VMName $name `
+                        -CommandId 'RunPowerShellScript' -ScriptString @'
 $names = @('DNS','NTDS','Netlogon')
 $services = Get-Service -Name $names -ErrorAction Stop
 if (@($services | Where-Object Status -ne 'Running').Count -eq 0) {
@@ -293,20 +311,22 @@ if (@($services | Where-Object Status -ne 'Running').Count -eq 0) {
     throw 'AD DS/DNS services not yet ready.'
 }
 '@
-                $messages = ($result.Value | ForEach-Object { $_.Message }) -join "`n"
-                if ($messages -match 'LAB_DC_READY' -and $messages -notmatch 'not yet ready') {
-                    $ready = $true
-                    break
+                    $messages = ($result.Value | ForEach-Object { $_.Message }) -join "`n"
+                    if ($messages -match 'LAB_DC_READY' -and $messages -notmatch 'not yet ready') {
+                        $ready = $true
+                        break
+                    }
+                } catch {
+                    Write-Warning "${name} readiness check $attempt failed: $($_.Exception.Message)"
                 }
-            } catch {
-                Write-Warning "DC readiness check $attempt failed: $($_.Exception.Message)"
+                if ($attempt -lt 6) { Start-Sleep -Seconds 15 }
             }
-            if ($attempt -lt 6) { Start-Sleep -Seconds 15 }
+            if (-not $ready) {
+                throw "$name AD/DNS readiness could not be verified. Startup halted; pc02 was not started by this script."
+            }
+            Write-Host "$name services are running." -ForegroundColor Green
+
         }
-        if (-not $ready) {
-            throw 'dc01 AD/DNS readiness could not be verified. pc02 was NOT started. Check dc01 manually.'
-        }
-        Write-Host 'dc01 services are running.' -ForegroundColor Green
 
         if ((Get-LabPowerState $pcName) -ne 'VM running') {
             if ($PSCmdlet.ShouldProcess($pcName, 'Start domain-joined workstation')) {
@@ -315,6 +335,6 @@ if (@($services | Where-Object Status -ne 'Running').Count -eq 0) {
             }
         } else { Write-Host 'pc02 already running.' }
         Show-LabStatus
-        Write-Warning 'Validate domain discovery and Tailscale after startup. pc02 requires its own outbound internet method (e.g. PIP-PC02). Keep public inbound RDP denied.'
+        Write-Warning 'Validate replication (repadmin /replsummary), SYSVOL, domain discovery and Tailscale after startup. Each VM needs working outbound access for Tailscale. Keep public inbound RDP denied.'
     }
 }
